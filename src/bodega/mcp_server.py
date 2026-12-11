@@ -292,14 +292,14 @@ def create_mcp_server(storage: TicketStorage, config: BodegaConfig) -> McpServer
     def bodega_dep(
         ticket_id: Annotated[
             str,
-            "Ticket ID that has the dependency"
+            "The ticket that must wait (it depends on blocker_id)"
         ],
         blocker_id: Annotated[
             str,
-            "Blocker ticket ID that must be closed first"
+            "The prerequisite ticket that must be closed first (it blocks ticket_id)"
         ],
     ) -> str:
-        """Add a dependency (BLOCKER blocks ID)."""
+        """Make ticket_id depend on blocker_id: ticket_id cannot be completed until blocker_id is closed. The waiting ticket comes first; do not swap the arguments."""
         try:
             ticket, blocker, already_dep = add_dependency(
                 storage, ticket_id, blocker_id

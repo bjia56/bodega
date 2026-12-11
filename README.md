@@ -35,7 +35,7 @@ Commands:
   closed   List recently closed tickets
   create   Create a new ticket
   cycle    Detect circular dependencies
-  dep      Add a dependency (BLOCKER blocks ID)
+  dep      Make ID depend on BLOCKER (ID waits until BLOCKER is closed)
   edit     Edit ticket properties or open in $EDITOR
   gc       Garbage collect (delete) old closed tickets
   howto    Show useful CLI examples for AI agents.
@@ -53,7 +53,7 @@ Commands:
   status   Get ticket status
   sync     Synchronize tickets between main and bodega branches
   tree     Display dependency tree
-  undep    Remove a dependency
+  undep    Remove the dependency of ID on BLOCKER
   unlink   Remove a link between tickets
 ```
 

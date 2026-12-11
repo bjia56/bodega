@@ -217,7 +217,7 @@ created = now_utc()
 - **Types** (TicketType enum): `bug`, `feature`, `task`, `epic`, `chore`
 - **Statuses** (TicketStatus enum): `open`, `in-progress`, `closed`
 - **Priority**: 0-4 (0=critical, 1=high, 2=normal, 3=low, 4=backlog)
-- **Dependencies**: List of IDs in `deps` field (blocks this ticket)
+- **Dependencies**: List of IDs in `deps` field (tickets that must be closed before this one can be completed; `bodega dep ID BLOCKER` appends BLOCKER to ID's `deps`)
 - **Links**: Symmetric relationships (related tickets)
 
 ## CI/CD

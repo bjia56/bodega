@@ -362,12 +362,12 @@ def add_dependency(
     ticket_id: str,
     blocker_id: str,
 ) -> tuple[Ticket, Ticket, bool]:
-    """Add a dependency (blocker blocks ticket).
+    """Make ticket depend on blocker (blocker must be closed first).
 
     Args:
         storage: TicketStorage instance
-        ticket_id: Ticket ID that has the dependency
-        blocker_id: Blocker ticket ID that must be closed first
+        ticket_id: The ticket that waits (gets the blocker in its deps)
+        blocker_id: The prerequisite ticket that must be closed first
 
     Returns:
         Tuple of (ticket, blocker, was_already_dependency)
@@ -404,12 +404,12 @@ def remove_dependency(
     ticket_id: str,
     blocker_id: str,
 ) -> tuple[Ticket, Ticket, bool]:
-    """Remove a dependency.
+    """Remove the dependency of ticket on blocker.
 
     Args:
         storage: TicketStorage instance
-        ticket_id: Ticket ID that has the dependency
-        blocker_id: Blocker ticket ID to remove
+        ticket_id: The ticket that was waiting
+        blocker_id: The prerequisite ticket to remove from its deps
 
     Returns:
         Tuple of (ticket, blocker, was_dependency)
