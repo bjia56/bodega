@@ -286,3 +286,104 @@ def test_workflow_with_ticket_updates(runner, temp_git_repo):
     )
     # Should show the file as new or modified
     assert len(git_diff.stdout) > 0 or ticket_file.exists()
+
+
+# ============================================================================
+# Safety Tests
+# ============================================================================
+
+def _git(*args):
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True)
+
+
+def _init_bodega(runner):
+    result = runner.invoke(main, ["init", "--branch", "bodega"])
+    assert result.exit_code == 0, result.output
+    _git("add", ".bodega/")
+    _git("commit", "-m", "Initial bodega worktree setup")
+
+
+def test_sync_refuses_on_feature_branch(runner, temp_git_repo):
+    """Sync must not merge a feature branch (WIP code) into the bodega branch."""
+    _init_bodega(runner)
+    _git("checkout", "-b", "feature/wip")
+    (temp_git_repo / "wip.py").write_text("half done\n")
+    _git("add", "wip.py")
+    _git("commit", "-m", "WIP")
+
+    result = runner.invoke(main, ["sync"])
+
+    assert result.exit_code != 0
+    assert "Refusing to sync from 'feature/wip'" in result.output
+    tree = _git("ls-tree", "-r", "--name-only", "bodega").stdout
+    assert "wip.py" not in tree
+
+
+def test_sync_allow_any_branch_overrides(runner, temp_git_repo):
+    """--allow-any-branch lets sync run from a feature branch."""
+    _init_bodega(runner)
+    _git("checkout", "-b", "feature/x")
+
+    result = runner.invoke(main, ["sync", "--allow-any-branch"])
+
+    assert result.exit_code == 0, result.output
+    assert "feature/x → bodega" in result.output
+
+
+def test_sync_dry_run_allowed_on_feature_branch(runner, temp_git_repo):
+    """Dry-run changes nothing, so it is not blocked off main."""
+    _init_bodega(runner)
+    _git("checkout", "-b", "feature/x")
+
+    result = runner.invoke(main, ["sync", "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "Sync status" in result.output
+
+
+def test_sync_configured_main_branch(runner, temp_git_repo):
+    """git.main_branch in config selects the branch sync may run from."""
+    _init_bodega(runner)
+    config_path = temp_git_repo / ".bodega" / "config.yaml"
+    config_path.write_text(
+        config_path.read_text().replace("  branch: bodega\n", "  branch: bodega\n  main_branch: develop\n")
+    )
+    _git("add", ".bodega/")
+    _git("commit", "-m", "Set main_branch")
+    _git("checkout", "-b", "develop")
+
+    result = runner.invoke(main, ["sync"])
+    assert result.exit_code == 0, result.output
+    _git("checkout", "main")
+    result = runner.invoke(main, ["sync"])
+    assert result.exit_code != 0
+    assert "Refusing to sync from 'main'" in result.output
+
+
+def test_sync_fails_loudly_on_unrelated_histories(runner, temp_git_repo):
+    """A merge git refuses (not a conflict) must be an error, not 'auto-resolved'."""
+    _init_bodega(runner)
+    # Rewrite main so it no longer shares history with the bodega branch
+    # (what a shallow clone looks like to git).
+    _git("checkout", "--orphan", "rewritten")
+    _git("commit", "-m", "Rewritten root")
+    _git("branch", "-M", "rewritten", "main")
+
+    result = runner.invoke(main, ["sync"])
+
+    assert result.exit_code != 0
+    assert "Failed to merge" in result.output
+    assert "unrelated histories" in result.output
+    assert "auto-resolved" not in result.output
+
+
+def test_sync_requires_worktree(runner, temp_git_repo):
+    """Missing worktree gives a helpful error instead of a traceback."""
+    _init_bodega(runner)
+    _git("worktree", "remove", "--force", ".bodega/worktree")
+
+    result = runner.invoke(main, ["sync"])
+
+    assert result.exit_code != 0
+    assert "Worktree not found" in result.output
+    assert "bodega init" in result.output

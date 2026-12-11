@@ -7,15 +7,20 @@ from bodega.commands.utils import pass_context, Context
 from bodega.worktree import sync_branches, get_sync_status
 from bodega.errors import StorageError
 from bodega.utils import find_repo_root
-from bodega.worktree import get_current_branch
+from bodega.worktree import get_current_branch, is_main_branch
 
 
 @click.command()
 @click.help_option("-h", "--help", help="Show this message and exit")
 @click.option("--dry-run", is_flag=True, help="Show what would be synced without making changes")
 @click.option("--no-merge-main", is_flag=True, help="Skip merging bodega → main (one-way sync)")
+@click.option(
+    "--allow-any-branch",
+    is_flag=True,
+    help="Allow syncing from a branch other than the main branch (publishes that branch's code to bodega)",
+)
 @pass_context
-def sync(ctx: Context, dry_run: bool, no_merge_main: bool):
+def sync(ctx: Context, dry_run: bool, no_merge_main: bool, allow_any_branch: bool):
     """
     Synchronize tickets between main and bodega branches
 
@@ -33,6 +38,10 @@ def sync(ctx: Context, dry_run: bool, no_merge_main: bool):
         bodega sync --dry-run    # Show what would be synced
 
         bodega sync --no-merge-main  # Only sync main → bodega
+
+    Sync merges the entire current branch (code included) into the bodega
+    branch, so it refuses to run outside the main branch unless
+    --allow-any-branch is given.
     """
     if not ctx.storage:
         click.echo("Error: Not in a bodega repository. Run 'bodega init' first.", err=True)
@@ -46,11 +55,32 @@ def sync(ctx: Context, dry_run: bool, no_merge_main: bool):
     # Get paths
     worktree_path = ctx.config.bodega_dir / "worktree"
 
+    if not worktree_path.exists():
+        click.echo(
+            f"Error: Worktree not found at {worktree_path}. Run 'bodega init' to set it up.",
+            err=True,
+        )
+        raise SystemExit(1)
+
     # Get current branch
     try:
         current_branch = get_current_branch(Path(repo_root))
     except StorageError as e:
         click.echo(f"Error: {e}", err=True)
+        raise SystemExit(1)
+
+    # sync merges the whole current branch (not only .bodega/) into the bodega
+    # branch, so refuse on feature branches rather than publish WIP code.
+    if not dry_run and not allow_any_branch and not is_main_branch(
+        Path(repo_root), current_branch, ctx.config.git_main_branch
+    ):
+        click.echo(
+            f"Error: Refusing to sync from '{current_branch}': sync merges the entire branch "
+            f"(including code) into '{ctx.config.git_branch}'.\n"
+            "Run it from the main branch, set git.main_branch in .bodega/config.yaml, "
+            "or pass --allow-any-branch. To publish tickets only, use 'bodega push'.",
+            err=True,
+        )
         raise SystemExit(1)
 
     if dry_run:

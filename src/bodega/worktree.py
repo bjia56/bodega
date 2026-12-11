@@ -222,6 +222,36 @@ def get_current_branch(repo_root: Path) -> str:
     return branch
 
 
+def is_main_branch(repo_root: Path, branch: str, configured: str = "") -> bool:
+    """
+    Whether ``branch`` is the main branch that ``sync`` may run from.
+
+    ``sync`` merges the entire current branch (all code, not just .bodega/)
+    into the bodega branch, so it must not run from work-in-progress branches.
+
+    Args:
+        repo_root: Path to git repository root
+        branch: Branch name to check
+        configured: Value of git.main_branch from config (may be empty)
+
+    Returns:
+        True if ``branch`` is the configured main branch, or (when none is
+        configured) main, master, or the remote's default branch.
+    """
+    if configured:
+        return branch == configured
+    if branch in ('main', 'master'):
+        return True
+    result = _run_git(
+        ['git', 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'],
+        cwd=repo_root,
+        check=False
+    )
+    if result.returncode == 0:
+        return branch == result.stdout.strip().removeprefix('origin/')
+    return False
+
+
 def init_worktree(repo_root: Path, bodega_dir: Path, branch_name: str = "bodega") -> Path:
     """
     Initialize git worktree for ticket storage.
@@ -469,6 +499,57 @@ def get_sync_status(
     )
 
 
+def _merge_branch(
+    cwd: Path,
+    branch: str,
+    merge_strategy: list[str],
+    strategy: str,
+    manual_message: str,
+) -> bool:
+    """
+    Merge ``branch`` into the branch checked out in ``cwd``.
+
+    Returns True if the merge had conflicts that were auto-resolved/left
+    in progress, False for a clean merge.
+
+    Raises:
+        StorageError: If git refuses to merge for a reason other than content
+            conflicts (e.g. unrelated histories on a shallow clone), or if
+            there are conflicts and the strategy is 'manual'.
+    """
+    result = _run_git(
+        ['git', 'merge', branch, '--no-edit'] + merge_strategy,
+        cwd=cwd,
+        check=False
+    )
+    if result.returncode == 0:
+        return False
+
+    merge_in_progress = _run_git(
+        ['git', 'rev-parse', '-q', '--verify', 'MERGE_HEAD'],
+        cwd=cwd,
+        check=False
+    ).returncode == 0
+
+    if not merge_in_progress:
+        # git refused to start the merge: this is not a conflict.
+        detail = (result.stderr or result.stdout).strip()
+        hint = ""
+        shallow = _run_git(
+            ['git', 'rev-parse', '--is-shallow-repository'],
+            cwd=cwd,
+            check=False
+        )
+        if shallow.stdout.strip() == 'true':
+            hint = "\n\nThis is a shallow clone; the branches may share history that was " \
+                   "not fetched. Run: git fetch --unshallow"
+        raise StorageError(f"Failed to merge {branch}: {detail}{hint}")
+
+    if strategy == 'manual':
+        raise StorageError(manual_message)
+    return True
+
+
 def sync_branches(
     repo_root: Path,
     worktree_path: Path,
@@ -530,16 +611,13 @@ def sync_branches(
         # Main wins
         merge_strategy = ['-X', 'theirs']
 
-    result = _run_git(
-        ['git', 'merge', main_branch, '--no-edit'] + merge_strategy,
-        cwd=worktree_path,
-        check=False
-    )
-    if result.returncode != 0:
-        if strategy == 'manual':
-            raise StorageError(
-                f"Merge conflict detected. Please resolve manually in {worktree_path}"
-            )
+    if _merge_branch(
+        worktree_path,
+        main_branch,
+        merge_strategy,
+        strategy,
+        f"Merge conflict detected. Please resolve manually in {worktree_path}",
+    ):
         had_conflicts = True
 
     commits_from_main = initial_commits_main
@@ -567,14 +645,13 @@ def sync_branches(
         # Main wins
         merge_strategy = ['-X', 'ours']
 
-    result = _run_git(
-        ['git', 'merge', bodega_branch, '--no-edit'] + merge_strategy,
-        cwd=repo_root,
-        check=False
-    )
-    if result.returncode != 0:
-        if strategy == 'manual':
-            raise StorageError("Merge conflict detected. Please resolve manually.")
+    if _merge_branch(
+        repo_root,
+        bodega_branch,
+        merge_strategy,
+        strategy,
+        "Merge conflict detected. Please resolve manually.",
+    ):
         had_conflicts = True
 
     commits_from_bodega = initial_commits_bodega

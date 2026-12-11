@@ -168,3 +168,19 @@ def test_full_workflow_create_and_push(runner, temp_git_repo_with_remote):
         text=True
     )
     assert result.returncode == 0
+
+
+def test_push_requires_worktree(runner, temp_git_repo_with_remote):
+    """Missing worktree gives a helpful error instead of a traceback."""
+    result = runner.invoke(main, ["init", "--branch", "bodega"])
+    assert result.exit_code == 0
+    subprocess.run(
+        ["git", "worktree", "remove", "--force", ".bodega/worktree"],
+        check=True,
+        capture_output=True,
+    )
+
+    result = runner.invoke(main, ["push"])
+
+    assert result.exit_code != 0
+    assert "Worktree not found" in result.output
