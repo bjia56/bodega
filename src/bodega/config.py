@@ -54,6 +54,11 @@ defaults:
 
   # Conflict resolution strategy: theirs, ours, manual
   # sync_strategy: theirs
+
+  # Branch that `bodega sync` is allowed to run from (it merges the whole
+  # current branch into the bodega branch). Default: main or master, or
+  # the remote's default branch.
+  # main_branch: main
 """
 
 
@@ -93,6 +98,7 @@ class BodegaConfig:
     git_branch: str = ""  # Empty = store in current branch, non-empty = use worktree
     git_auto_commit: bool = False
     git_sync_strategy: str = "theirs"  # theirs, ours, manual
+    git_main_branch: str = ""  # Empty = main/master or origin's default branch
 
     # Paths (computed, not from config file)
     bodega_dir: Optional[Path] = None
@@ -261,6 +267,8 @@ def _merge_yaml_config(config: BodegaConfig, path: Path) -> None:
         config.git_auto_commit = git_config["auto_commit"]
     if "sync_strategy" in git_config:
         config.git_sync_strategy = git_config["sync_strategy"]
+    if "main_branch" in git_config:
+        config.git_main_branch = git_config["main_branch"]
 
 
 def _apply_env_vars(config: BodegaConfig) -> None:

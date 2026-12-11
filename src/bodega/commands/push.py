@@ -43,6 +43,13 @@ def push(ctx: Context, dry_run: bool):
     # Get paths
     worktree_path = ctx.config.bodega_dir / "worktree"
 
+    if not worktree_path.exists():
+        click.echo(
+            f"Error: Worktree not found at {worktree_path}. Run 'bodega init' to set it up.",
+            err=True,
+        )
+        raise SystemExit(1)
+
     if dry_run:
         try:
             # Just show status
