@@ -39,7 +39,7 @@ LIFECYCLE
   bodega close bg-abc123          # Mark complete
 
 DEPENDENCIES
-  bodega dep bg-abc123 bg-def456  # bg-def456 blocks bg-abc123
+  bodega dep bg-abc123 bg-def456  # abc123 depends on def456 (def456 closes first)
   bodega tree bg-abc123           # Show dependency tree
 
 TYPICAL WORKFLOW

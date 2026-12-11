@@ -12,14 +12,20 @@ from bodega.operations import add_dependency, remove_dependency
 @pass_context
 def dep(ctx: Context, ticket_id: str, blocker_id: str):
     """
-    Add a dependency (BLOCKER blocks ID)
+    Make ID depend on BLOCKER (ID waits until BLOCKER is closed)
 
-    After this, ID cannot be completed until BLOCKER is closed.
+    Read it as "ID depends on BLOCKER": the first argument is the ticket that
+    has to wait, the second is the prerequisite that must be closed first.
+    Do not read it as "ID blocks BLOCKER"; swapping the arguments reverses
+    the dependency.
+
+    After this, ID is blocked and cannot be completed until BLOCKER is closed.
 
     Examples:
 
-        bodega dep bg-a1b2c3 bg-d4e5f6
-        # bg-d4e5f6 now blocks bg-a1b2c3
+        bodega dep bg-deploy bg-build
+
+    bg-deploy now depends on bg-build: bg-build must be closed first.
     """
     storage = require_repo(ctx)
 
@@ -46,11 +52,16 @@ def dep(ctx: Context, ticket_id: str, blocker_id: str):
 @pass_context
 def undep(ctx: Context, ticket_id: str, blocker_id: str):
     """
-    Remove a dependency
+    Remove the dependency of ID on BLOCKER
+
+    Takes the same arguments as 'dep': ID is the ticket that was waiting,
+    BLOCKER is the prerequisite it no longer needs to wait for.
 
     Examples:
 
-        bodega undep bg-a1b2c3 bg-d4e5f6
+        bodega undep bg-deploy bg-build
+
+    bg-deploy no longer depends on bg-build.
     """
     storage = require_repo(ctx)
 
