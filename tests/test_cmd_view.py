@@ -469,3 +469,134 @@ def test_raw_output_is_valid_markdown(runner, temp_repo_with_ticket):
     assert "title:" in output_text
     assert "type:" in output_text
     assert "status:" in output_text
+
+
+# ============================================================================
+# Edit Command - Flag and Editor Flow Tests
+# ============================================================================
+
+def _make_ticket(runner):
+    result = runner.invoke(main, ["create", "Original", "-p", "2"])
+    assert result.exit_code == 0
+    from bodega.storage import TicketStorage
+    from bodega.config import load_config
+    storage = TicketStorage(load_config())
+    return storage, storage.list_ids()[0]
+
+
+def _fake_editor(tmp_path, body: str) -> str:
+    """Create an editor script that runs `body` (Python) with the file as `path`."""
+    import sys
+    script = tmp_path / "editor.py"
+    script.write_text(f"import sys\npath = sys.argv[1]\n{body}\n")
+    return f"{sys.executable} {script}"
+
+
+def test_edit_flags_update_fields(runner, temp_repo):
+    storage, tid = _make_ticket(runner)
+    before = storage.get(tid).updated
+
+    result = runner.invoke(
+        main,
+        ["edit", tid, "--title", "New", "-t", "bug", "-p", "1", "-a", "sam",
+         "--tag", "a", "--tag", "b", "--description", "Desc"],
+    )
+    assert result.exit_code == 0
+    assert f"Updated {tid}" in result.output
+
+    t = storage.get(tid)
+    assert (t.title, t.type.value, t.priority, t.assignee) == ("New", "bug", 1, "sam")
+    assert t.tags == ["a", "b"]
+    assert t.description == "Desc"
+    assert t.updated > before
+
+
+def test_edit_remove_tag(runner, temp_repo):
+    storage, tid = _make_ticket(runner)
+    runner.invoke(main, ["edit", tid, "--tag", "a", "--tag", "b"])
+    result = runner.invoke(main, ["edit", tid, "--remove-tag", "a"])
+    assert result.exit_code == 0
+    assert storage.get(tid).tags == ["b"]
+
+
+def test_edit_invalid_priority_rejected(runner, temp_repo):
+    _, tid = _make_ticket(runner)
+    result = runner.invoke(main, ["edit", tid, "-p", "9"])
+    assert result.exit_code == 2
+
+
+def test_edit_editor_saves_valid_change(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    before = storage.get(tid).updated
+    monkeypatch.setenv("EDITOR", _fake_editor(
+        tmp_path,
+        "s = open(path).read().replace('title: Original', 'title: Edited')\n"
+        "open(path, 'w').write(s)",
+    ))
+    result = runner.invoke(main, ["edit", tid])
+    assert result.exit_code == 0
+    assert f"Saved {tid}" in result.output
+    t = storage.get(tid)
+    assert t.title == "Edited"
+    assert t.updated > before
+
+
+def test_edit_editor_no_changes(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    before = storage.get(tid).updated
+    monkeypatch.setenv("EDITOR", _fake_editor(tmp_path, "pass"))
+    result = runner.invoke(main, ["edit", tid])
+    assert result.exit_code == 0
+    assert "No changes made" in result.output
+    assert storage.get(tid).updated == before
+
+
+def test_edit_editor_invalid_abort_leaves_original(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    monkeypatch.setenv("EDITOR", _fake_editor(
+        tmp_path, "open(path, 'w').write('---\\ntitle: [unclosed\\n---\\n')"
+    ))
+    result = runner.invoke(main, ["edit", tid], input="n\n")
+    assert result.exit_code == 1
+    assert "Aborted" in result.output
+    assert storage.get(tid).title == "Original"
+
+
+def test_edit_editor_rejects_id_change(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    monkeypatch.setenv("EDITOR", _fake_editor(
+        tmp_path,
+        f"s = open(path).read().replace('id: {tid}', 'id: bg-other')\n"
+        "open(path, 'w').write(s)",
+    ))
+    result = runner.invoke(main, ["edit", tid], input="n\n")
+    assert result.exit_code == 1
+    assert "cannot be changed" in result.output
+    assert storage.get(tid).id == tid
+
+
+def test_edit_editor_reopen_after_error(runner, temp_repo, tmp_path, monkeypatch):
+    """First pass writes garbage; on re-open the editor fixes it."""
+    storage, tid = _make_ticket(runner)
+    monkeypatch.setenv("EDITOR", _fake_editor(
+        tmp_path,
+        "s = open(path).read()\n"
+        "if 'title: [' in s:\n"
+        "    s = '---\\nid: " + tid + "\\ntitle: Fixed\\n---\\n'\n"
+        "else:\n"
+        "    s = '---\\ntitle: [unclosed\\n---\\n'\n"
+        "open(path, 'w').write(s)",
+    ))
+    result = runner.invoke(main, ["edit", tid], input="y\n")
+    assert result.exit_code == 0
+    assert storage.get(tid).title == "Fixed"
+
+
+def test_edit_editor_nonzero_exit(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    monkeypatch.setenv("EDITOR", _fake_editor(
+        tmp_path, "open(path, 'w').write('garbage')\nsys.exit(3)"
+    ))
+    result = runner.invoke(main, ["edit", tid])
+    assert result.exit_code == 1
+    assert storage.get(tid).title == "Original"

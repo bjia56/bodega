@@ -19,6 +19,7 @@ from bodega.operations import (
     start_ticket,
     close_ticket,
     add_note,
+    edit_ticket,
     add_dependency,
 )
 from bodega.output import ticket_to_dict, ticket_to_summary_dict, format_ticket_detail
@@ -251,6 +252,54 @@ def create_mcp_server(storage: TicketStorage, config: BodegaConfig) -> McpServer
             raise McpToolError(str(e))
         except Exception as e:
             raise McpToolError(f"Failed to add note: {e}")
+
+    @mcp.tool
+    def bodega_edit(
+        ticket_id: Annotated[str, "Ticket ID"],
+        title: Annotated[Optional[str], "New title"] = None,
+        ticket_type: Annotated[
+            Optional[str], "New type: bug, feature, task, epic, chore"
+        ] = None,
+        priority: Annotated[
+            Optional[int], "New priority (0=critical, 4=backlog)"
+        ] = None,
+        assignee: Annotated[
+            Optional[str], "New assignee (empty string clears it)"
+        ] = None,
+        add_tags: Annotated[Optional[list[str]], "Tags to add"] = None,
+        remove_tags: Annotated[Optional[list[str]], "Tags to remove"] = None,
+        description: Annotated[Optional[str], "New description"] = None,
+    ) -> str:
+        """Edit ticket properties. Only the fields provided are changed."""
+        try:
+            if priority is not None and not 0 <= priority <= 4:
+                raise McpToolError("Priority must be between 0 and 4")
+
+            ticket, modified = edit_ticket(
+                storage,
+                ticket_id,
+                title=title,
+                ticket_type=ticket_type,
+                priority=priority,
+                assignee=assignee,
+                add_tags=add_tags,
+                remove_tags=remove_tags,
+                description=description,
+            )
+            if modified:
+                return f"Updated {ticket.id}"
+            return f"No changes made to {ticket.id}"
+
+        except McpToolError:
+            raise
+        except TicketNotFoundError as e:
+            raise McpToolError(str(e))
+        except AmbiguousIDError as e:
+            raise McpToolError(str(e))
+        except ValueError as e:
+            raise McpToolError(str(e))
+        except Exception as e:
+            raise McpToolError(f"Failed to edit ticket: {e}")
 
     # ========================================================================
     # Medium Priority Tools - Enhanced Functionality

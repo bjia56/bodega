@@ -1,13 +1,16 @@
 """View commands - Display and edit tickets."""
 
 import click
-import subprocess
 import json
+import shlex
+import subprocess
+import tempfile
+from pathlib import Path
 
 from bodega.commands.utils import pass_context, Context, require_repo
 from bodega.errors import TicketNotFoundError, AmbiguousIDError
 from bodega.output import format_ticket_detail, ticket_to_dict
-from bodega.operations import add_note, edit_ticket
+from bodega.operations import add_note, edit_ticket, save_edited_ticket
 
 
 @click.command()
@@ -56,6 +59,31 @@ def show(ctx: Context, ticket_id: str, as_json: bool, raw: bool):
     except ValueError as e:
         click.echo(f"Error: {e}", err=True)
         raise SystemExit(1)
+
+
+def _edit_loop(ctx: Context, storage, original, temp_path: Path) -> None:
+    """Run the editor on temp_path until the content is valid or the user aborts."""
+    while True:
+        result = subprocess.run(
+            [*shlex.split(ctx.config.effective_editor), str(temp_path)]
+        )
+        if result.returncode != 0:
+            click.echo(f"Editor exited with code {result.returncode}", err=True)
+            raise SystemExit(1)
+
+        try:
+            ticket, modified = save_edited_ticket(
+                storage, original, temp_path.read_text()
+            )
+        except ValueError as e:
+            click.echo(f"Error: {e}", err=True)
+            if click.confirm("Re-open editor?", default=True):
+                continue
+            click.echo(f"Aborted; {original.id} was not changed", err=True)
+            raise SystemExit(1)
+
+        click.echo(f"Saved {ticket.id}" if modified else f"No changes made to {ticket.id}")
+        return
 
 
 @click.command()
@@ -139,24 +167,19 @@ def edit(
                 click.echo(f"No changes made to {ticket.id}")
 
         else:
-            # No options provided, open in editor
-            path = storage._ticket_path(ticket.id)
+            # No options provided: edit a temp copy, validate, then save
+            original = ticket
+            path = storage._ticket_path(original.id)
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".md", delete=False
+            ) as f:
+                f.write(path.read_text())
+                temp_path = Path(f.name)
 
-            # Open in editor
-            editor = ctx.config.effective_editor
-            result = subprocess.run([editor, str(path)])
-
-            if result.returncode != 0:
-                click.echo(f"Editor exited with code {result.returncode}", err=True)
-                raise SystemExit(1)
-
-            # Validate the edited file
             try:
-                # Re-read to validate
-                storage.get(ticket.id)
-                click.echo(f"Saved {ticket.id}")
-            except Exception as e:
-                click.echo(f"Warning: File may have invalid format: {e}", err=True)
+                _edit_loop(ctx, storage, original, temp_path)
+            finally:
+                temp_path.unlink(missing_ok=True)
 
     except TicketNotFoundError as e:
         click.echo(f"Error: {e}", err=True)

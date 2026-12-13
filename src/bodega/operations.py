@@ -6,6 +6,9 @@ separated from presentation (CLI) and protocol (MCP) concerns.
 
 from typing import Optional
 
+import frontmatter
+import yaml
+
 from bodega.storage import TicketStorage
 from bodega.config import BodegaConfig
 from bodega.models.ticket import Ticket, TicketType, TicketStatus
@@ -351,6 +354,62 @@ def edit_ticket(
         storage.save(ticket)
 
     return ticket, modified
+
+
+def parse_edited_ticket(text: str, original: Ticket) -> Ticket:
+    """Parse and validate ticket markdown produced by an interactive edit.
+
+    Args:
+        text: Full ticket file content (frontmatter + body)
+        original: The ticket as it was before editing
+
+    Returns:
+        The parsed Ticket
+
+    Raises:
+        ValueError: Content is malformed, invalid, or changes the ticket ID
+    """
+    try:
+        post = frontmatter.loads(text)
+        if not isinstance(post.metadata, dict):
+            raise ValueError("Frontmatter must be a YAML mapping")
+        ticket = Ticket.from_dict({**post.metadata, "content": post.content})
+    except yaml.YAMLError as e:
+        raise ValueError(f"Invalid YAML frontmatter: {e}") from e
+    except (TypeError, AttributeError) as e:
+        raise ValueError(f"Invalid ticket format: {e}") from e
+
+    if ticket.id != original.id:
+        raise ValueError(
+            f"Ticket ID cannot be changed (was {original.id!r}, got {ticket.id!r})"
+        )
+
+    return ticket
+
+
+def save_edited_ticket(
+    storage: TicketStorage, original: Ticket, text: str
+) -> tuple[Ticket, bool]:
+    """Validate edited ticket text and save it if it differs from the original.
+
+    Args:
+        storage: TicketStorage instance
+        original: The ticket as it was before editing
+        text: Full edited ticket file content
+
+    Returns:
+        Tuple of (ticket, was_modified)
+
+    Raises:
+        ValueError: Edited content is invalid (nothing is written)
+    """
+    edited = parse_edited_ticket(text, original)
+
+    if edited.to_markdown() == original.to_markdown():
+        return original, False
+
+    storage.save(edited)
+    return edited, True
 
 
 # ============================================================================
