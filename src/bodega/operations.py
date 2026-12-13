@@ -4,6 +4,7 @@ This module provides the core business logic for ticket operations,
 separated from presentation (CLI) and protocol (MCP) concerns.
 """
 
+from datetime import datetime
 from typing import Optional
 
 import frontmatter
@@ -356,6 +357,60 @@ def edit_ticket(
     return ticket, modified
 
 
+_KNOWN_FRONTMATTER_KEYS = {
+    "id", "title", "type", "status", "priority", "assignee", "tags", "deps",
+    "links", "parent", "external_ref", "created", "updated",
+}
+_RECOGNIZED_SECTIONS = {"description", "design", "acceptance_criteria", "notes"}
+
+
+def _normalize_list_fields(metadata: dict) -> None:
+    """Require tags/deps/links to be lists of strings (empty value -> [])."""
+    for key in ("tags", "deps", "links"):
+        value = metadata.get(key)
+        if value is None:
+            metadata[key] = []
+        elif not isinstance(value, list) or not all(
+            isinstance(v, str) for v in value
+        ):
+            raise ValueError(f"'{key}' must be a list of strings, got {value!r}")
+
+
+def _find_discarded_content(post: frontmatter.Post) -> list[str]:
+    """Describe edited content that Ticket cannot represent and would drop."""
+    problems: list[str] = []
+
+    unknown = sorted(set(post.metadata) - _KNOWN_FRONTMATTER_KEYS)
+    if unknown:
+        problems.append(f"unknown frontmatter keys: {', '.join(map(str, unknown))}")
+
+    current: str | None = None
+    seen: set[str] = set()
+    for line in post.content.split("\n"):
+        if line.startswith("## "):
+            heading = line[3:].strip().lower().replace(" ", "_")
+            if heading in _RECOGNIZED_SECTIONS:
+                if heading in seen:
+                    problems.append(f"duplicate section: {line.strip()}")
+                seen.add(heading)
+                current = heading
+            elif current is None:
+                problems.append(f"section outside Description/Design/Acceptance "
+                                f"Criteria/Notes: {line.strip()}")
+            continue
+
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if current is None:
+            problems.append("text outside Description/Design/Acceptance "
+                            "Criteria/Notes sections")
+        elif current == "notes" and not stripped.startswith("- "):
+            problems.append(f"Notes entries must start with '- ': {stripped!r}")
+
+    return list(dict.fromkeys(problems))
+
+
 def parse_edited_ticket(text: str, original: Ticket) -> Ticket:
     """Parse and validate ticket markdown produced by an interactive edit.
 
@@ -367,17 +422,38 @@ def parse_edited_ticket(text: str, original: Ticket) -> Ticket:
         The parsed Ticket
 
     Raises:
-        ValueError: Content is malformed, invalid, or changes the ticket ID
+        ValueError: Content is malformed, invalid, would lose data, or
+            changes the ticket ID
     """
     try:
         post = frontmatter.loads(text)
         if not isinstance(post.metadata, dict):
             raise ValueError("Frontmatter must be a YAML mapping")
-        ticket = Ticket.from_dict({**post.metadata, "content": post.content})
+
+        metadata = dict(post.metadata)
+        _normalize_list_fields(metadata)
+        if metadata.get("created") is None:
+            metadata["created"] = original.created
+
+        discarded = _find_discarded_content(post)
+        if discarded:
+            raise ValueError(
+                "Content would be discarded on save: " + "; ".join(discarded)
+            )
+
+        ticket = Ticket.from_dict({**metadata, "content": post.content})
     except yaml.YAMLError as e:
         raise ValueError(f"Invalid YAML frontmatter: {e}") from e
     except (TypeError, AttributeError) as e:
         raise ValueError(f"Invalid ticket format: {e}") from e
+
+    for name in ("created", "updated"):
+        value = getattr(ticket, name)
+        if not isinstance(value, datetime) or value.tzinfo is None:
+            raise ValueError(
+                f"'{name}' must be an ISO 8601 timestamp with timezone "
+                f"(e.g. {now_utc().isoformat()})"
+            )
 
     if ticket.id != original.id:
         raise ValueError(

@@ -2,6 +2,7 @@
 
 import click
 import json
+import os
 import shlex
 import subprocess
 import tempfile
@@ -61,12 +62,30 @@ def show(ctx: Context, ticket_id: str, as_json: bool, raw: bool):
         raise SystemExit(1)
 
 
+def _split_editor(editor: str) -> list[str]:
+    """Split an editor command string into argv, e.g. 'code -w' -> ['code', '-w'].
+
+    Raises:
+        ValueError: Editor command is empty or has unbalanced quotes
+    """
+    parts = shlex.split(editor, posix=os.name != "nt")
+    if os.name == "nt":
+        # Non-POSIX splitting keeps quotes and preserves backslashes
+        parts = [p[1:-1] if len(p) > 1 and p[0] == p[-1] == '"' else p for p in parts]
+    if not parts:
+        raise ValueError("no editor configured (set $EDITOR or the editor config)")
+    return parts
+
+
 def _edit_loop(ctx: Context, storage, original, temp_path: Path) -> None:
     """Run the editor on temp_path until the content is valid or the user aborts."""
     while True:
-        result = subprocess.run(
-            [*shlex.split(ctx.config.effective_editor), str(temp_path)]
-        )
+        try:
+            editor_cmd = _split_editor(ctx.config.effective_editor)
+            result = subprocess.run([*editor_cmd, str(temp_path)])
+        except (OSError, ValueError) as e:
+            click.echo(f"Error: could not run editor: {e}", err=True)
+            raise SystemExit(1)
         if result.returncode != 0:
             click.echo(f"Editor exited with code {result.returncode}", err=True)
             raise SystemExit(1)

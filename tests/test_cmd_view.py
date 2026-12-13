@@ -2,8 +2,11 @@
 
 import json
 import re
+import sys
 
 from bodega.cli import main
+from bodega.config import load_config
+from bodega.storage import TicketStorage
 
 
 # ============================================================================
@@ -478,15 +481,12 @@ def test_raw_output_is_valid_markdown(runner, temp_repo_with_ticket):
 def _make_ticket(runner):
     result = runner.invoke(main, ["create", "Original", "-p", "2"])
     assert result.exit_code == 0
-    from bodega.storage import TicketStorage
-    from bodega.config import load_config
     storage = TicketStorage(load_config())
     return storage, storage.list_ids()[0]
 
 
 def _fake_editor(tmp_path, body: str) -> str:
     """Create an editor script that runs `body` (Python) with the file as `path`."""
-    import sys
     script = tmp_path / "editor.py"
     script.write_text(f"import sys\npath = sys.argv[1]\n{body}\n")
     return f"{sys.executable} {script}"
@@ -578,11 +578,12 @@ def test_edit_editor_rejects_id_change(runner, temp_repo, tmp_path, monkeypatch)
 def test_edit_editor_reopen_after_error(runner, temp_repo, tmp_path, monkeypatch):
     """First pass writes garbage; on re-open the editor fixes it."""
     storage, tid = _make_ticket(runner)
+    created = storage.get(tid).created.isoformat()
     monkeypatch.setenv("EDITOR", _fake_editor(
         tmp_path,
         "s = open(path).read()\n"
         "if 'title: [' in s:\n"
-        "    s = '---\\nid: " + tid + "\\ntitle: Fixed\\n---\\n'\n"
+        "    s = '---\\nid: " + tid + "\\ntitle: Fixed\\ncreated: " + created + "\\n---\\n'\n"
         "else:\n"
         "    s = '---\\ntitle: [unclosed\\n---\\n'\n"
         "open(path, 'w').write(s)",
@@ -600,3 +601,150 @@ def test_edit_editor_nonzero_exit(runner, temp_repo, tmp_path, monkeypatch):
     result = runner.invoke(main, ["edit", tid])
     assert result.exit_code == 1
     assert storage.get(tid).title == "Original"
+
+
+# ============================================================================
+# Edit Command - Validation and Editor Handling Tests
+# ============================================================================
+
+def _run_editor_replace(runner, monkeypatch, tmp_path, tid, old, new, input_="n\n"):
+    """Run `edit` with an editor that replaces `old` with `new` in the file."""
+    monkeypatch.setenv("EDITOR", _fake_editor(
+        tmp_path,
+        f"s = open(path).read()\nassert {old!r} in s\n"
+        f"open(path, 'w').write(s.replace({old!r}, {new!r}, 1))",
+    ))
+    return runner.invoke(main, ["edit", tid], input=input_)
+
+
+def test_edit_editor_partial_id(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    result = _run_editor_replace(
+        runner, monkeypatch, tmp_path, tid[:5], "title: Original", "title: Partial"
+    )
+    assert result.exit_code == 0
+    assert storage.get(tid).title == "Partial"
+
+
+def test_edit_editor_rejects_string_tags(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    result = _run_editor_replace(
+        runner, monkeypatch, tmp_path, tid, "title: Original",
+        "title: Original\ntags: abc",
+    )
+    assert result.exit_code == 1
+    assert "'tags' must be a list" in result.output
+    assert storage.get(tid).tags == []
+
+
+def test_edit_editor_rejects_string_deps(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    result = _run_editor_replace(
+        runner, monkeypatch, tmp_path, tid, "title: Original",
+        "title: Original\ndeps: bg-x",
+    )
+    assert result.exit_code == 1
+    assert "'deps' must be a list" in result.output
+    assert storage.get(tid).deps == []
+
+
+def test_edit_editor_empty_tags_clears(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    runner.invoke(main, ["edit", tid, "--tag", "a"])
+    result = _run_editor_replace(
+        runner, monkeypatch, tmp_path, tid, "tags:\n- a\n", "tags:\n",
+    )
+    assert result.exit_code == 0
+    assert storage.get(tid).tags == []
+
+
+def test_edit_editor_rejects_unknown_frontmatter_key(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    result = _run_editor_replace(
+        runner, monkeypatch, tmp_path, tid, "title: Original",
+        "title: Original\nextra_key: 1",
+    )
+    assert result.exit_code == 1
+    assert "would be discarded" in result.output
+    assert "extra_key" in result.output
+
+
+def test_edit_editor_rejects_text_outside_sections(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    runner.invoke(main, ["edit", tid, "--description", "Desc"])
+    result = _run_editor_replace(
+        runner, monkeypatch, tmp_path, tid, "## Description",
+        "stray text\n\n## Description",
+    )
+    assert result.exit_code == 1
+    assert "would be discarded" in result.output
+    assert storage.get(tid).description == "Desc"
+
+
+def test_edit_editor_rejects_duplicate_section(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    runner.invoke(main, ["edit", tid, "--description", "First body"])
+    result = _run_editor_replace(
+        runner, monkeypatch, tmp_path, tid, "First body",
+        "First body\n\n## Description\n\nSecond",
+    )
+    assert result.exit_code == 1
+    assert "duplicate section" in result.output
+    assert storage.get(tid).description == "First body"
+
+
+def test_edit_editor_missing_created_is_restored(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    original = storage.get(tid).created
+    monkeypatch.setenv("EDITOR", _fake_editor(
+        tmp_path,
+        "s = open(path).read()\n"
+        "s = '\\n'.join(l for l in s.split('\\n') if not l.startswith('created:'))\n"
+        "open(path, 'w').write(s.replace('title: Original', 'title: Changed'))",
+    ))
+    result = runner.invoke(main, ["edit", tid])
+    assert result.exit_code == 0
+    t = storage.get(tid)
+    assert t.title == "Changed"
+    assert t.created == original
+
+
+def test_edit_editor_rejects_naive_created(runner, temp_repo, tmp_path, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    original = storage.get(tid).created
+    monkeypatch.setenv("EDITOR", _fake_editor(
+        tmp_path,
+        "import re\ns = open(path).read()\n"
+        "s = re.sub(r'created: .*', 'created: \"2020-01-01T00:00:00\"', s)\n"
+        "open(path, 'w').write(s)",
+    ))
+    result = runner.invoke(main, ["edit", tid], input="n\n")
+    assert result.exit_code == 1
+    assert "'created' must be" in result.output
+    assert storage.get(tid).created == original
+
+
+def test_edit_editor_empty_command(runner, temp_repo, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    monkeypatch.setenv("EDITOR", "   ")
+    result = runner.invoke(main, ["edit", tid])
+    assert result.exit_code == 1
+    assert "no editor configured" in result.output
+    assert storage.get(tid).title == "Original"
+
+
+def test_edit_editor_missing_binary(runner, temp_repo, monkeypatch):
+    storage, tid = _make_ticket(runner)
+    monkeypatch.setenv("EDITOR", "definitely-not-a-real-editor-xyz")
+    result = runner.invoke(main, ["edit", tid])
+    assert result.exit_code == 1
+    assert "could not run editor" in result.output
+    assert storage.get(tid).title == "Original"
+
+
+def test_edit_editor_unbalanced_quotes(runner, temp_repo, monkeypatch):
+    _, tid = _make_ticket(runner)
+    monkeypatch.setenv("EDITOR", "vi 'unclosed")
+    result = runner.invoke(main, ["edit", tid])
+    assert result.exit_code == 1
+    assert "could not run editor" in result.output

@@ -65,3 +65,12 @@ def test_bodega_edit_invalid_type(server_and_storage):
     res = _call(server, "bodega_edit", ticket_id=tid, ticket_type="nope")
     assert res["isError"]
     assert storage.get(tid).type.value == "task"
+
+
+def test_bodega_edit_empty_assignee_clears(server_and_storage):
+    server, storage, tid = server_and_storage
+    _call(server, "bodega_edit", ticket_id=tid, assignee="sam")
+    assert storage.get(tid).assignee == "sam"
+    res = _call(server, "bodega_edit", ticket_id=tid, assignee="")
+    assert not res["isError"]
+    assert storage.get(tid).assignee is None
